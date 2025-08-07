@@ -1,0 +1,340 @@
+---
+title: "Predicting Income Levels in the United States"
+author: "Yuyue(Ellen) Zhang"
+date: "2024-03-13"
+output: pdf_document
+---
+Research Question:
+What are the most significant factors predicting whether an individual earns more than $50,000 per year in the United States?
+
+```{r setup, include=FALSE}
+library(knitr) ## To create nice tables
+knitr::opts_chunk$set(echo = TRUE)
+#install.packages("glmnet")
+library(glmnet)
+library(dplyr)
+#install.packages('tinytex')
+library(tinytex)
+library(ggplot2)
+```
+
+# Loading data
+```{r, eval=TRUE, echo = T}
+data <- read.csv("adult.csv")
+head(data)
+```
+
+# Check fo missing values and remove them
+```{r}
+# Drop columns that are not needed
+data <- data[, !names(data) %in% c('fnlwgt', 'capital.gain', 'capital.loss', 'education.num', 'native.country')]
+
+# Replace '?' with NA for the entire dataset in base R
+data[data == "?"] <- NA
+
+# Count the missing values for each column
+sapply(data, function(x)sum(is.na(x)))
+
+## Create new dataset by removing the missing values
+data_cleaned <- na.omit(data)
+head(data_cleaned)
+```
+
+# EDA for numerical variables
+```{r}
+# Summarize 'age'
+age_summary <- summary(data_cleaned$age)
+age_summary
+
+# Summarize 'hours.per.week'
+hours_per_week_summary <- summary(data_cleaned$hours.per.week)
+hours_per_week_summary
+
+```
+
+```{r}
+# Histogram for 'age'
+age_plot <- ggplot(data_cleaned, aes(x = age)) +
+  geom_histogram(binwidth = 1, fill = "violet", color = "darkblue") +
+  theme_minimal() +
+  labs(x = "Age", y = "Count", title = "Distribution of Age")
+
+# Histogram for 'hours.per.week'
+hours_plot <- ggplot(data_cleaned, aes(x = hours.per.week)) +
+  geom_histogram(binwidth = 1, fill = "pink", color = "darkblue") +
+  ylim(0, 500) +
+  theme_minimal() +
+  labs(x = "Hours Per Week", y = "Count", title = "Distribution of Hours Per Week")
+```
+
+# EDA for categorical variables
+```{r}
+# Map the education variable to new groups
+data_cleaned$education <- dplyr::case_when(
+  data_cleaned$education %in% c("Preschool", "1st-4th", "5th-6th", "7th-8th", "9th", "10th", "11th", "12th") ~ "Not-HS-Graduate",
+  data_cleaned$education %in% c("HS-grad", "Some-college") ~ "HS-Graduate",
+  data_cleaned$education %in% c("Assoc-acdm", "Assoc-voc") ~ "Associates",
+  data_cleaned$education == "Bachelors" ~ "Bachelors",
+  data_cleaned$education == "Masters" ~ "Masters",
+  data_cleaned$education %in% c("Prof-school", "Doctorate") ~ "Advanced-Graduate",
+  TRUE ~ as.character(data_cleaned$education) # For any education levels not specified, keep as is
+)
+
+# Map the occupation variable to new groups
+data_cleaned$occupation <- dplyr::case_when(
+    data_cleaned$occupation %in% c('Exec-managerial', 'Prof-specialty', 'Adm-clerical', 'Sales', 'Tech-support') ~ 'White-Collar',
+    data_cleaned$occupation %in% c('Craft-repair', 'Machine-op-inspct', 'Transport-moving', 'Handlers-cleaners', 'Farming-fishing', 'Priv-house-serv') ~ 'Blue-Collar',
+    data_cleaned$occupation %in% c('Other-service', 'Protective-serv') ~ 'Service & Protective',
+    data_cleaned$occupation == 'Armed-Forces' ~ 'Military',
+    TRUE ~ as.character(data_cleaned$occupation) 
+)
+
+data_cleaned$workclass <- dplyr::case_when(
+    data_cleaned$workclass %in% c('Private') ~ 'Private Sector',
+    data_cleaned$workclass %in% c('State-gov', 'Federal-gov', 'Local-gov') ~ 'Government',
+    data_cleaned$workclass %in% c('Self-emp-not-inc', 'Self-emp-inc') ~ 'Self-Employed',
+    data_cleaned$workclass %in% c('Without-pay', 'Never-worked') ~ 'Without-Pay',
+    TRUE ~ as.character(data_cleaned$workclass) 
+)
+
+# Summarize categorical variables
+workclass_summary <- table(data_cleaned$workclass)
+education_summary <- table(data_cleaned$education)
+occupation_summary <- table(data_cleaned$occupation)
+race_summary <- table(data_cleaned$race)
+sex_summary <- table(data_cleaned$sex)
+marital_summary <- table(data_cleaned$marital.status)
+relationship_summary <- table(data_cleaned$relationship)
+income_summary <- table(data_cleaned$income)
+
+
+# Print the summaries
+print(workclass_summary)
+print(education_summary)
+print(occupation_summary)
+print(race_summary)
+print(sex_summary)
+print(marital_summary)
+print(relationship_summary)
+print(income_summary)
+
+#install.packages("patchwork")
+library(patchwork)
+# Function to plot summaries
+plot_summary <- function(summary, title, xlab) {
+  df <- as.data.frame(summary)
+  ggplot(df, aes(x = Var1, y = Freq)) +
+    geom_bar(stat = "identity", fill = "steelblue") +
+    theme_minimal() +
+    labs(title = title, x = xlab, y = "Frequency") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+
+# Generate plots and store them in variables
+p_workclass <- plot_summary(workclass_summary, 'Workclass Distribution', 'Workclass')
+p_education <- plot_summary(education_summary, 'Education Distribution', 'Education Level')
+p_occupation <- plot_summary(occupation_summary, 'Occupation Distribution', 'Occupation')
+p_race <- plot_summary(race_summary, 'Race Distribution', 'Race')
+p_sex <- plot_summary(sex_summary, 'Sex Distribution', 'Sex')
+p_marital <- plot_summary(marital_summary, 'Marital Status Distribution', 'Marital Status')
+p_relationship <- plot_summary(relationship_summary, "Relationship Distribution", 'Current Relationship Status')
+p_income <- plot_summary(income_summary, 'Income Distribution', 'Income')
+
+combined_plot <- p_workclass + p_education + p_occupation + p_race + 
+                 p_sex + p_marital + p_relationship + p_income + age_plot + hours_plot
+combined_plot
+```
+
+# Fit the initial model
+```{r}
+# Convert categorical variables to factors
+categorical_vars <- c('workclass', 'education', 'marital.status', 'occupation', 
+                      'relationship', 'race', 'sex', 'income')
+data_cleaned[categorical_vars] <- lapply(data_cleaned[categorical_vars], factor)
+
+# Relevel 'income' to have '>50K' as the success level
+data_cleaned$income <- relevel(data_cleaned$income, ref=">50K")
+
+# Fit the logistic regression model including all variables
+model_1 <- glm(income ~ ., family="binomial", data=data_cleaned)
+
+# Summary of the model
+summary(model_1)
+```
+
+# Stepwise selection based on AIC and BIC
+
+First let's perform AIC based stepwise selection
+```{r, eval=TRUE, echo = T}
+## Stepwise elimination based on AIC ##
+sel.var.aic <- step(model_1, trace = 0, k = 2, direction = "both") 
+select_var_aic <- attr(terms(sel.var.aic), "term.labels")   
+select_var_aic
+```
+
+Now perform BIC based selection,
+```{r, eval=TRUE, echo = T}
+## Stepwise elimination based on BIC ##
+sel.var.bic <- step(model_1, trace = 0, k = log(nrow(data)), direction = "both") 
+select_var_bic <- attr(terms(sel.var.bic), "term.labels")   
+select_var_bic
+```
+
+# LASSO selection
+```{r}
+x = as.matrix(data_cleaned[,1:9])
+y = data_cleaned$income
+fit = glmnet(x, y, family = "binomial")
+plot(fit, xvar = "dev", label = TRUE)
+cv.out = cv.glmnet(x, y, family = "binomial", type.measure = "class", alpha = 0.5)
+plot(cv.out)
+best.lambda <- cv.out$lambda.1se
+best.lambda
+co<-coef(cv.out, s = "lambda.1se")
+
+#Selection of the significant features(predictors)
+
+## threshold for variable selection ##
+
+thresh <- 0.00
+# select variables #
+inds<-which(abs(co) > thresh )
+variables<-row.names(co)[inds]
+sel.var.lasso<-variables[!(variables %in% '(Intercept)')]
+sel.var.lasso
+```
+
+# Model 2 Based on AIC and BIC and LASSO Selections
+```{r}
+model_2 <- glm(income ~ age + workclass + education + marital.status + occupation + relationship + sex + hours.per.week, family="binomial", data=data_cleaned)
+summary(model_2)
+```
+
+# Check VIF for Model 2
+```{r}
+# Load the necessary library
+install.packages("car")
+library(car)
+vif_values <- vif(model_2)
+print(vif_values)
+```
+
+# Model 3 After Dropping Variables With High Collinearity
+```{r}
+model_3 <- glm(income ~ age + workclass + education + occupation + sex + hours.per.week, family="binomial", data=data_cleaned)
+summary(model_3)
+```
+
+# Plot the dfbetas and deviance residuals
+## Dfbetas for Age
+```{r, eval=TRUE, echo = T}
+## Dfbetas ##
+log.mod.final <- glm(income ~ ., family = "binomial", data = data_cleaned[,which(colnames(data_cleaned) %in% c(select_var_bic, "income"))])
+df.final <- dfbetas(log.mod.final)
+head(df.final)
+
+par(family = 'serif')
+plot(data_cleaned$age, df.final[,3], xlab="Individual's Age", 
+     ylab='dfbeta')
+lines(lowess(data_cleaned$age, df.final[,3]), lwd=2, col='blue')
+abline(h=0, lty='dotted')
+abline(h=-2/sqrt(nrow(df.final)), lty='dotted')
+abline(h=2/sqrt(nrow(df.final)), lty='dotted')
+```
+## Dfbetas for Hours Per Week Worked
+```{r, eval=TRUE, echo = T}
+## Dfbetas ##
+log.mod.final <- glm(income ~ ., family = "binomial", data = data_cleaned[,which(colnames(data_cleaned) %in% c(select_var_bic, "income"))])
+df.final <- dfbetas(log.mod.final)
+head(df.final)
+
+par(family = 'serif')
+plot(data_cleaned$hours.per.week, df.final[,3], xlab="Individual's Working Hours Per Week", 
+     ylab='dfbeta')
+lines(lowess(data_cleaned$hours.per.week , df.final[,3]), lwd=2, col='blue')
+abline(h=0, lty='dotted')
+abline(h=-2/sqrt(nrow(df.final)), lty='dotted')
+abline(h=2/sqrt(nrow(df.final)), lty='dotted')
+```
+## Deviance residuals for Age
+```{r, eval=TRUE, echo = T}
+## Plot the deviance residuals ##
+res.dev <- residuals(log.mod.final, type = "deviance")
+par(family = 'serif')
+plot(data_cleaned$age, res.dev, xlab="Individual's Age", 
+     ylab='Deviance Residuals')
+lines(lowess(data_cleaned$age, res.dev), lwd=2, col='blue')
+abline(h=0, lty='dotted')
+```
+
+## Deviance residuals for Hours Per Week Worked
+```{r, eval=TRUE, echo = T}
+## Plot the deviance residuals ##
+res.dev <- residuals(log.mod.final, type = "deviance")
+par(family = 'serif')
+plot(data_cleaned$hours.per.week, res.dev, xlab="Individual's Working Hours Per Week", 
+     ylab='Deviance Residuals')
+lines(lowess(data_cleaned$hours.per.week, res.dev), lwd=2, col='blue')
+abline(h=0, lty='dotted')
+```
+# Model validation
+## Model calibration with cross-validation and bootstrap 
+```{r, eval=TRUE, echo = T}
+
+#install.packages("rms")
+library(rms)
+
+## Fit the model with lrm from rms package ##
+lrm.final <- lrm(income ~ age + workclass + education + occupation + sex + hours.per.week, data = data_cleaned, x =TRUE, y = TRUE, model= T)
+cross.calib <- calibrate(lrm.final, method="crossvalidation", B=10) # model calibration
+plot(cross.calib, las=1, xlab = "Predicted Probability")
+```
+
+## Discrimination with ROC curve
+```{r, eval=TRUE, echo = T}
+library(pROC)
+p <- predict(lrm.final, type = "fitted")
+
+roc_logit <- roc(data_cleaned$income ~ p)
+
+## The True Positive Rate ##
+TPR <- roc_logit$sensitivities
+## The False Positive Rate ##
+FPR <- 1 - roc_logit$specificities
+
+plot(FPR, TPR, xlim = c(0,1), ylim = c(0,1), type = 'l', lty = 1, lwd = 2,col = 'red')
+abline(a = 0, b = 1, lty = 2, col = 'blue')
+text(0.7,0.4,label = paste("AUC = ", round(auc(roc_logit),2)))
+
+auc(roc_logit)
+```
+
+
+# Final Model
+```{r}
+model_final <- glm(income ~ age + workclass + education + occupation + sex + hours.per.week, family="binomial", data=data_cleaned)
+summary(model_final)
+```
+The logistic regression equation based on the model is as follows:
+
+\begin{equation}
+\begin{aligned}
+\log\left(\frac{p}{1 - p}\right) = & \ 4.175735 \\
+& - 0.045602 \times \text{age} \\
+& + 0.039630 \times \text{workclassPrivateSector} \\
+& + 0.166339 \times \text{workclassSelfEmployed} \\
+& + 11.198006 \times \text{workclassWithoutPay} \\
+& + 1.399636 \times \text{educationAssociates} \\
+& + 0.916197 \times \text{educationBachelors} \\
+& + 1.862126 \times \text{educationHsGraduate} \\
+& + 0.562206 \times \text{educationMasters} \\
+& + 3.045744 \times \text{educationNotHsGraduate} \\
+& + 0.596144 \times \text{occupationMilitary} \\
+& + 0.299813 \times \text{occupationServiceProtective} \\
+& - 0.695155 \times \text{occupationWhiteCollar} \\
+& - 1.335113 \times \text{sexMale} \\
+& - 0.033771 \times \text{hoursPerWeek}
+\end{aligned}
+\end{equation}
+
+
